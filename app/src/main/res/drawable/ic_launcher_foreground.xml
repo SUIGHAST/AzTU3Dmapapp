@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Yaşıl dairə fon -->
+    <path
+        android:fillColor="#1B5E20"
+        android:pathData="M54,54m-40,0a40,40 0,1 1,80 0a40,40 0,1 1,-80 0" />
+
+    <!-- Bina ikonu (sadələşdirilmiş) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28L34,42L34,72L46,72L46,58L62,58L62,72L74,72L74,42Z" />
+
+    <!-- Qapı -->
+    <path
+        android:fillColor="#1B5E20"
+        android:pathData="M50,62L58,62L58,72L50,72Z" />
+
+    <!-- Pəncərələr -->
+    <path
+        android:fillColor="#1B5E20"
+        android:pathData="M39,46L45,46L45,52L39,52Z" />
+    <path
+        android:fillColor="#1B5E20"
+        android:pathData="M63,46L69,46L69,52L63,52Z" />
+
+</vector>

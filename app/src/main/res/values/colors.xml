@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#1B5E20</color>
+    <color name="primary_dark">#0D3B14</color>
+    <color name="primary_light">#4C8C4A</color>
+    <color name="primary_container">#C8E6C9</color>
+    <color name="on_primary">@android:color/white</color>
+    <color name="accent">#FF5722</color>
+    <color name="gps_active">#4CAF50</color>
+    <color name="gps_inactive">#999999</color>
+    <color name="status_outside">#20999999</color>
+    <color name="campus_ground">#E8F5E9</color>
+    <color name="building_highlight">#FFFF00</color>
+</resources>

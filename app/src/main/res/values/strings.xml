@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AZTU 3D Xəritə</string>
+    <string name="university_name">Azərbaycan Texniki Universiteti</string>
+    <string name="waiting_gps">📍 GPS məlumatı gözlənilir…</string>
+    <string name="gps_waiting">GPS: Gözlənilir…</string>
+    <string name="gps_searching">GPS: Axtarılır…</string>
+    <string name="gps_no_permission">GPS: İcazə verilmədi</string>
+    <string name="permission_denied">⚠️ Lokasiya icazəsi verilmədi.\nTənzimləmələrdən icazə verin.</string>
+    <string name="outside_campus">📍 Kampus ərazisində deyilsiniz</string>
+    <string name="current_building">📍 Hazırda: %1$s</string>
+    <string name="main_entrance">Əsas giriş</string>
+    <string name="recenter">🎯 Mərkəz</string>
+    <string name="wifi_devices_zero">📡 Cihazlar (0)</string>
+    <string name="wifi_devices_count">📡 Cihazlar (%1$d)</string>
+</resources>
