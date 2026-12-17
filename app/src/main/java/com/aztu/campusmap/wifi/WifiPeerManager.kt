@@ -39,13 +39,20 @@ class WifiPeerManager(
     context: Context,
     private val prefs: DevicePrefs,
     private val onPeersChanged: (List<PeerDevice>) -> Unit,
-    private val onStatusChanged: (WifiRadarStatus) -> Unit
+    private val onStatusChanged: (WifiRadarStatus) -> Unit,
+    private val onPingReceived: (PingEvent) -> Unit
 ) {
     data class WifiRadarStatus(
         val enabled: Boolean,
         val wifiConnected: Boolean,
         val localIp: String?,
         val peerCount: Int
+    )
+
+    data class PingEvent(
+        val sender: PeerDevice,
+        val message: String,
+        val receivedAtMs: Long
     )
 
     companion object {
@@ -65,6 +72,7 @@ class WifiPeerManager(
     private val myDeviceId = prefs.getDeviceId()
     private val peers = ConcurrentHashMap<String, PeerDevice>()
     private val knownTargets = ConcurrentHashMap<String, Int>() // IP -> TCP port (0 = UDP only)
+    private val recentPingTimestamps = ConcurrentHashMap<String, Long>()
     private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
     private val isResolving = AtomicBoolean(false)
     private val running = AtomicBoolean(false)
@@ -185,6 +193,30 @@ class WifiPeerManager(
         }
     }
 
+    /**
+     * Seçilmiş cihaza (və ya targetDeviceId == null olduqda hamıya)
+     * "Mən burdayam!" bildirişi və cari GPS mövqeyi göndərir.
+     */
+    fun sendHerePing(targetDeviceId: String? = null, message: String = "Mən burdayam!"): Boolean {
+        if (!running.get() || !isWifiConnected()) return false
+        val lat = myLat ?: return false
+        val lng = myLng ?: return false
+
+        val payload = buildJsonPayload(
+            type = "ping",
+            lat = lat,
+            lng = lng,
+            targetId = targetDeviceId ?: "ALL",
+            message = message
+        )
+        val specificIp = if (targetDeviceId != null) peers[targetDeviceId]?.ipAddress else null
+
+        Thread({
+            sendPayload(payload, onlyIp = specificIp)
+        }, "AzTU-Ping-Sender").start()
+        return true
+    }
+
     // ── Wi-Fi vəziyyəti ──────────────────────────────────────────────
 
     private fun isWifiConnected(): Boolean {
@@ -271,9 +303,20 @@ class WifiPeerManager(
         if (!isWifiConnected()) return
         val lat = myLat ?: return
         val lng = myLng ?: return
+        val payload = buildJsonPayload(type = "presence", lat = lat, lng = lng)
+        sendPayload(payload, onlyIp = null)
+    }
 
+    private fun buildJsonPayload(
+        type: String,
+        lat: Double,
+        lng: Double,
+        targetId: String? = null,
+        message: String? = null
+    ): String {
         val tcpPort = tcpServerSocket?.localPort ?: 0
-        val payload = JSONObject().apply {
+        return JSONObject().apply {
+            put("type", type)
             put("id", myDeviceId)
             put("name", prefs.getMyName())
             put("lat", lat)
@@ -281,10 +324,21 @@ class WifiPeerManager(
             if (myBuildingId != null) put("bid", myBuildingId)
             if (myBuildingName != null) put("bname", myBuildingName)
             put("tport", tcpPort)
+            if (targetId != null) put("targetId", targetId)
+            if (message != null) put("msg", message)
         }.toString()
+    }
 
+    private fun sendPayload(payload: String, onlyIp: String?) {
         val bytes = payload.toByteArray(Charsets.UTF_8)
         val socket = udpSocket ?: return
+        val myIp = getLocalIpAddress()
+
+        if (onlyIp != null && onlyIp.isNotBlank()) {
+            val port = knownTargets[onlyIp] ?: 0
+            sendDirectToIp(socket, bytes, payload, onlyIp, port)
+            return
+        }
 
         // 1) Broadcast ünvanları (subnet + global)
         val broadcastTargets = LinkedHashSet<InetAddress>()
@@ -306,23 +360,32 @@ class WifiPeerManager(
         }
 
         // 2) Bilinən (NSD / əl ilə əlavə edilmiş) cihazlara birbaşa unicast
-        val myIp = getLocalIpAddress()
         for ((ip, peerTcpPort) in knownTargets) {
             if (ip == myIp) continue
-            try {
-                val addr = InetAddress.getByName(ip)
-                socket.send(DatagramPacket(bytes, bytes.size, addr, UDP_PORT))
-            } catch (_: Exception) {}
+            sendDirectToIp(socket, bytes, payload, ip, peerTcpPort)
+        }
+    }
 
-            if (peerTcpPort > 0) {
-                try {
-                    Socket().use { s ->
-                        s.connect(InetSocketAddress(ip, peerTcpPort), 800)
-                        s.getOutputStream().write((payload + "\n").toByteArray(Charsets.UTF_8))
-                        s.getOutputStream().flush()
-                    }
-                } catch (_: Exception) {}
-            }
+    private fun sendDirectToIp(
+        socket: DatagramSocket,
+        bytes: ByteArray,
+        payload: String,
+        ip: String,
+        peerTcpPort: Int
+    ) {
+        try {
+            val addr = InetAddress.getByName(ip)
+            socket.send(DatagramPacket(bytes, bytes.size, addr, UDP_PORT))
+        } catch (_: Exception) {}
+
+        if (peerTcpPort > 0) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(ip, peerTcpPort), 800)
+                    s.getOutputStream().write((payload + "\n").toByteArray(Charsets.UTF_8))
+                    s.getOutputStream().flush()
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -332,6 +395,7 @@ class WifiPeerManager(
             val id = json.optString("id", "")
             if (id.isBlank() || id == myDeviceId) return
 
+            val type = json.optString("type", "presence")
             val name = json.optString("name", "Cihaz").ifBlank { "Cihaz" }
             if (!json.has("lat") || !json.has("lng")) return
             val lat = json.getDouble("lat")
@@ -344,6 +408,7 @@ class WifiPeerManager(
                 knownTargets[senderIp] = tport
             }
 
+            val now = System.currentTimeMillis()
             val peer = PeerDevice(
                 deviceId = id,
                 broadcastName = name,
@@ -353,11 +418,24 @@ class WifiPeerManager(
                 buildingId = bid,
                 buildingName = bname,
                 ipAddress = senderIp,
-                lastSeenMs = System.currentTimeMillis()
+                lastSeenMs = now
             )
             peers[id] = peer
             notifyPeers()
             notifyStatus()
+
+            if (type == "ping") {
+                val targetId = json.optString("targetId", "ALL")
+                if (targetId == "ALL" || targetId == myDeviceId) {
+                    val lastPing = recentPingTimestamps[id] ?: 0L
+                    if (now - lastPing > 2_000L) {
+                        recentPingTimestamps[id] = now
+                        val msg = json.optString("msg", "Mən burdayam!").ifBlank { "Mən burdayam!" }
+                        val event = PingEvent(peer, msg, now)
+                        mainHandler.post { onPingReceived(event) }
+                    }
+                }
+            }
         } catch (_: Exception) {}
     }
 

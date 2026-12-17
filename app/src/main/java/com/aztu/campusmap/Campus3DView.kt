@@ -16,8 +16,11 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.FrameLayout
 import com.aztu.campusmap.data.BuildingRepository
+import com.aztu.campusmap.data.PlaceRepository
 import com.aztu.campusmap.model.Building
+import com.aztu.campusmap.model.CampusPlace
 import com.aztu.campusmap.model.PeerDevice
+import com.aztu.campusmap.model.PinnedSpot
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
@@ -54,9 +57,13 @@ class Campus3DView @JvmOverloads constructor(
     @Volatile private var hasUserLocation: Boolean = false
     @Volatile private var isUserInsideCampus: Boolean = false
     @Volatile private var peers: List<PeerDevice> = emptyList()
+    @Volatile private var pins: List<PinnedSpot> = emptyList()
+    @Volatile private var navTarget: CampusPlace? = null
+    @Volatile private var navRoutePoints: List<Pair<Float, Float>> = emptyList()
 
     var onBuildingTapped: ((Building) -> Unit)? = null
     var onPeerTapped: ((PeerDevice) -> Unit)? = null
+    var onPinTapped: ((PinnedSpot) -> Unit)? = null
 
     private val buildingsById = BuildingRepository.getBuildings().associateBy { it.id }
     private val meshes: List<Mesh3D> = Campus3DModelLoader.load(context)
@@ -94,6 +101,11 @@ class Campus3DView @JvmOverloads constructor(
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                val tappedPin = overlayView.findTappedPin(e.x, e.y)
+                if (tappedPin != null) {
+                    onPinTapped?.invoke(tappedPin)
+                    return true
+                }
                 val tappedPeer = overlayView.findTappedPeer(e.x, e.y)
                 if (tappedPeer != null) {
                     onPeerTapped?.invoke(tappedPeer)
@@ -130,10 +142,39 @@ class Campus3DView @JvmOverloads constructor(
         hasUserLocation = true
         isUserInsideCampus = BuildingRepository.isInsideCampus(lat, lng)
         currentBuildingId = building?.id
+        rebuildRouteIfActive()
+    }
+
+    fun setNavigationTarget(place: CampusPlace?) {
+        navTarget = place
+        rebuildRouteIfActive()
+        if (place != null) {
+            focusOnLatLng(place.lat, place.lng)
+        }
+    }
+
+    private fun rebuildRouteIfActive() {
+        val target = navTarget
+        if (target == null || !hasUserLocation) {
+            navRoutePoints = emptyList()
+            return
+        }
+        navRoutePoints = if (isUserInsideCampus) {
+            PlaceRepository.buildRoute3D(userWorldX, userWorldY, target)
+        } else {
+            // Kampusdan kənarda olarkən giriş istiqamətinə xətt
+            val clampX = userWorldX.coerceIn(-2.2f, 2.0f)
+            val clampY = userWorldY.coerceIn(-2.3f, 2.9f)
+            PlaceRepository.buildRoute3D(clampX, clampY, target)
+        }
     }
 
     fun updatePeers(newPeers: List<PeerDevice>) {
         peers = newPeers
+    }
+
+    fun updatePinnedSpots(newPins: List<PinnedSpot>) {
+        pins = newPins
     }
 
     fun focusOnLatLng(lat: Double, lng: Double) {
@@ -308,12 +349,16 @@ class Campus3DView @JvmOverloads constructor(
             // 3. 3D Korpuslar və Keçidlər
             val activeId = currentBuildingId
             val selId = selectedBuildingId
+            val targetPlace = navTarget
+            val targetBid = targetPlace?.buildingId
             for (mesh in meshes) {
                 val isCurrent = (mesh.id == activeId)
                 val isSelected = (mesh.id == selId)
+                val isNavBuilding = (mesh.id == targetBid && !isCurrent)
                 val rgba = buildingRgba(mesh.id, isCurrent, isSelected)
                 val highlight = when {
                     isCurrent -> 0.55f + 0.35f * pulse
+                    isNavBuilding -> 0.25f + 0.25f * pulse
                     isSelected -> 0.45f
                     else -> 0f
                 }
@@ -324,6 +369,11 @@ class Campus3DView @JvmOverloads constructor(
                     drawFlatLines(
                         mesh.edgeBuffer, mesh.edgeVertexCount,
                         1.0f, 0.18f, 0.22f, 1.0f, 4.0f
+                    )
+                } else if (isNavBuilding) {
+                    drawFlatLines(
+                        mesh.edgeBuffer, mesh.edgeVertexCount,
+                        0.0f, 0.85f, 0.42f, 1.0f, 4.0f
                     )
                 } else if (isSelected) {
                     drawFlatLines(
@@ -338,6 +388,22 @@ class Campus3DView @JvmOverloads constructor(
                 }
             }
 
+            // 3.5 Bələdçi Marşrutu və Hədəf Mayakı
+            val routeSnapshot = navRoutePoints
+            if (targetPlace != null && routeSnapshot.size >= 2) {
+                drawNavigationRoute3D(routeSnapshot, pulse)
+            }
+            if (targetPlace != null) {
+                drawBeacon3D(
+                    targetPlace.worldX,
+                    targetPlace.worldY,
+                    pulse,
+                    0.00f, 0.78f, 0.36f,
+                    targetPlace.markerZ + 0.25f,
+                    1.05f
+                )
+            }
+
             // 4. İstifadəçinin və Wi-Fi cihazlarının 3D Mayakları
             if (hasUserLocation && isUserInsideCampus) {
                 drawBeacon3D(userWorldX, userWorldY, pulse, 0.10f, 0.53f, 0.98f, 0.72f, 1.0f)
@@ -349,6 +415,15 @@ class Campus3DView @JvmOverloads constructor(
                     val (px, py) = BuildingRepository.gpsToWorld3D(peer.lat, peer.lng)
                     val rgb = peer.markerColorRgb()
                     drawBeacon3D(px, py, pulse, rgb[0], rgb[1], rgb[2], 0.62f, 0.85f)
+                }
+            }
+
+            val pinSnapshot = pins
+            for (pin in pinSnapshot) {
+                if (BuildingRepository.isInsideCampus(pin.lat, pin.lng)) {
+                    val (px, py) = BuildingRepository.gpsToWorld3D(pin.lat, pin.lng)
+                    // Qızılı-qırmızı qeyd olunmuş məkan mayakı
+                    drawBeacon3D(px, py, pulse, 0.96f, 0.26f, 0.21f, 0.50f, 0.82f)
                 }
             }
 
@@ -366,7 +441,9 @@ class Campus3DView @JvmOverloads constructor(
                     showUser = hasUserLocation && isUserInsideCampus,
                     ux = userWorldX,
                     uy = userWorldY,
-                    peerList = peerSnapshot
+                    peerList = peerSnapshot,
+                    pinList = pinSnapshot,
+                    target = targetPlace
                 )
             }
         }
@@ -468,6 +545,86 @@ class Campus3DView @JvmOverloads constructor(
             GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, 0, buf)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, count)
             GLES20.glDisableVertexAttribArray(posHandle)
+        }
+
+        private fun drawNavigationRoute3D(pts: List<Pair<Float, Float>>, pulse: Float) {
+            val tris = ArrayList<Float>((pts.size - 1) * 18)
+            val halfW = 0.045f
+            val rz = 0.028f
+
+            for (i in 0 until pts.size - 1) {
+                val (x0, y0) = pts[i]
+                val (x1, y1) = pts[i + 1]
+                val dx = x1 - x0
+                val dy = y1 - y0
+                val len = hypot(dx, dy)
+                if (len < 0.005f) continue
+                val nx = -dy / len * halfW
+                val ny = dx / len * halfW
+
+                tris.addAll(
+                    listOf(
+                        x0 - nx, y0 - ny, rz,
+                        x0 + nx, y0 + ny, rz,
+                        x1 + nx, y1 + ny, rz,
+                        x0 - nx, y0 - ny, rz,
+                        x1 + nx, y1 + ny, rz,
+                        x1 - nx, y1 - ny, rz
+                    )
+                )
+            }
+
+            if (tris.isNotEmpty()) {
+                val routeBuf = Campus3DModelLoader.toFloatBuffer(tris.toFloatArray())
+                drawFlatTriangles(routeBuf, tris.size / 3, 0.00f, 0.76f, 0.42f, 0.88f)
+            }
+
+            // Marşrut boyunca hədəfə doğru hərəkət edən yönləndirici nöqtələr
+            val segLens = FloatArray(pts.size - 1)
+            var totalLen = 0f
+            for (i in 0 until pts.size - 1) {
+                val d = hypot(pts[i + 1].first - pts[i].first, pts[i + 1].second - pts[i].second)
+                segLens[i] = d
+                totalLen += d
+            }
+            if (totalLen > 0.05f) {
+                val dotCount = 4
+                val phase = (System.currentTimeMillis() % 1800L) / 1800f
+                for (k in 0 until dotCount) {
+                    val frac = ((k.toFloat() / dotCount) + phase) % 1f
+                    var targetD = frac * totalLen
+                    var px = pts[0].first
+                    var py = pts[0].second
+                    for (i in segLens.indices) {
+                        if (targetD <= segLens[i] || i == segLens.lastIndex) {
+                            val t = if (segLens[i] > 0f) (targetD / segLens[i]).coerceIn(0f, 1f) else 0f
+                            px = pts[i].first + (pts[i + 1].first - pts[i].first) * t
+                            py = pts[i].second + (pts[i + 1].second - pts[i].second) * t
+                            break
+                        }
+                        targetD -= segLens[i]
+                    }
+
+                    val model = FloatArray(16)
+                    val dotMvp = FloatArray(16)
+                    Matrix.setIdentityM(model, 0)
+                    Matrix.translateM(model, 0, px, py, 0.045f)
+                    Matrix.scaleM(model, 0, 0.065f, 0.065f, 1f)
+                    Matrix.multiplyMM(dotMvp, 0, mvpMatrix, 0, model, 0)
+
+                    GLES20.glUseProgram(flatProgram)
+                    val mvpH = GLES20.glGetUniformLocation(flatProgram, "uMVPMatrix")
+                    val colH = GLES20.glGetUniformLocation(flatProgram, "uColor")
+                    val posH = GLES20.glGetAttribLocation(flatProgram, "aPosition")
+                    GLES20.glUniformMatrix4fv(mvpH, 1, false, dotMvp, 0)
+                    GLES20.glUniform4f(colH, 1.0f, 0.92f, 0.23f, 0.95f)
+                    ringBuf.position(0)
+                    GLES20.glEnableVertexAttribArray(posH)
+                    GLES20.glVertexAttribPointer(posH, 3, GLES20.GL_FLOAT, false, 0, ringBuf)
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, 0, ringVerts)
+                    GLES20.glDisableVertexAttribArray(posH)
+                }
+            }
         }
 
         private fun drawBeacon3D(
@@ -643,9 +800,12 @@ class Campus3DView @JvmOverloads constructor(
         private var ux = 0f
         private var uy = 0f
         private var overlayPeers: List<PeerDevice> = emptyList()
+        private var overlayPins: List<PinnedSpot> = emptyList()
+        private var navPlace: CampusPlace? = null
 
         private val projectedCenters = HashMap<Int, Pair<Float, Float>>()
         private val projectedPeers = ArrayList<Pair<PeerDevice, Pair<Float, Float>>>()
+        private val projectedPins = ArrayList<Pair<PinnedSpot, Pair<Float, Float>>>()
 
         private val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val badgeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -693,7 +853,9 @@ class Campus3DView @JvmOverloads constructor(
             showUser: Boolean,
             ux: Float,
             uy: Float,
-            peerList: List<PeerDevice>
+            peerList: List<PeerDevice>,
+            pinList: List<PinnedSpot>,
+            target: CampusPlace?
         ) {
             this.mvp = mvp
             this.glW = glW
@@ -705,7 +867,23 @@ class Campus3DView @JvmOverloads constructor(
             this.ux = ux
             this.uy = uy
             this.overlayPeers = peerList
+            this.overlayPins = pinList
+            this.navPlace = target
             invalidate()
+        }
+
+        fun findTappedPin(tapX: Float, tapY: Float): PinnedSpot? {
+            val thresholdPx = 46f * resources.displayMetrics.density
+            var bestPin: PinnedSpot? = null
+            var bestDist = thresholdPx
+            for ((pin, pt) in projectedPins) {
+                val d = hypot(tapX - pt.first, tapY - pt.second)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestPin = pin
+                }
+            }
+            return bestPin
         }
 
         fun findTappedPeer(tapX: Float, tapY: Float): PeerDevice? {
@@ -754,6 +932,7 @@ class Campus3DView @JvmOverloads constructor(
             val dp = resources.displayMetrics.density
             projectedCenters.clear()
             projectedPeers.clear()
+            projectedPins.clear()
 
             // 1. Korpus nömrələri (1..7)
             for (mesh in meshes) {
@@ -864,10 +1043,57 @@ class Campus3DView @JvmOverloads constructor(
                 }
             }
 
-            // 4. Fırlanan Kompas (yuxarı-sağ)
-            val compR = 20f * dp
-            val compX = width - 32f * dp
-            val compY = 32f * dp
+            // 3.3 Qeyd edilmiş cihaz mövqeləri ("Mən burdayam" / Pin)
+            for (pin in overlayPins) {
+                if (!BuildingRepository.isInsideCampus(pin.lat, pin.lng)) continue
+                val (px, py) = BuildingRepository.gpsToWorld3D(pin.lat, pin.lng)
+                project(px, py, 0.70f)?.let { (sx, sy) ->
+                    projectedPins.add(pin to (sx to sy))
+                    val pinColor = Color.parseColor("#C62828")
+                    labelText.textSize = 10f * dp
+                    labelText.color = pinColor
+                    val text = "📌 ${pin.label}"
+                    val w = labelText.measureText(text)
+                    val rect = RectF(
+                        sx - w / 2 - 8 * dp,
+                        sy - 11 * dp,
+                        sx + w / 2 + 8 * dp,
+                        sy + 5 * dp
+                    )
+                    canvas.drawRoundRect(rect, 7 * dp, 7 * dp, labelPill)
+                    badgeBorder.strokeWidth = 1.6f * dp
+                    badgeBorder.color = pinColor
+                    canvas.drawRoundRect(rect, 7 * dp, 7 * dp, badgeBorder)
+                    canvas.drawText(text, sx, sy + 1.5f * dp, labelText)
+                }
+            }
+
+            // 3.5 Bələdçi hədəfi etiketi
+            navPlace?.let { place ->
+                project(place.worldX, place.worldY, place.markerZ + 0.46f)?.let { (sx, sy) ->
+                    labelText.textSize = 11f * dp
+                    val targetColor = Color.parseColor("#1B5E20")
+                    labelText.color = targetColor
+                    val label = "🏁 ${place.name}"
+                    val w = labelText.measureText(label)
+                    val rect = RectF(
+                        sx - w / 2 - 9 * dp,
+                        sy - 13 * dp,
+                        sx + w / 2 + 9 * dp,
+                        sy + 6 * dp
+                    )
+                    canvas.drawRoundRect(rect, 8 * dp, 8 * dp, labelPill)
+                    badgeBorder.strokeWidth = 2f * dp
+                    badgeBorder.color = Color.parseColor("#00C853")
+                    canvas.drawRoundRect(rect, 8 * dp, 8 * dp, badgeBorder)
+                    canvas.drawText(label, sx, sy + 1f * dp, labelText)
+                }
+            }
+
+            // 4. Fırlanan Kompas (yuxarı-sağ, Yerlər düyməsinin altında)
+            val compR = 18f * dp
+            val compX = width - 30f * dp
+            val compY = 74f * dp
             compassStroke.strokeWidth = 1.8f * dp
             canvas.drawCircle(compX, compY, compR, compassCircle)
             canvas.drawCircle(compX, compY, compR, compassStroke)

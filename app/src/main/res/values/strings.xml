@@ -11,6 +11,8 @@
     <string name="current_building">📍 Hazırda: %1$s</string>
     <string name="main_entrance">Əsas giriş</string>
     <string name="recenter">🎯 Mərkəz</string>
+    <string name="places_menu">📍 Yerlər</string>
+    <string name="schedule_menu">📅 Dərslər</string>
     <string name="wifi_devices_zero">📡 Cihazlar (0)</string>
     <string name="wifi_devices_count">📡 Cihazlar (%1$d)</string>
 </resources>

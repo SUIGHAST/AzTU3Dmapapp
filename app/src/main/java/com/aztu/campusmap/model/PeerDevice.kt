@@ -40,3 +40,17 @@ data class PeerDevice(
         return palette[idx]
     }
 }
+
+/**
+ * "Mən burdayam" bildirişi ilə və ya əl ilə xəritədə qeyd olunmuş cihaz mövqeyi.
+ */
+data class PinnedSpot(
+    val deviceId: String,
+    val label: String,
+    val lat: Double,
+    val lng: Double,
+    val buildingId: Int?,
+    val buildingName: String?,
+    val message: String,
+    val pinnedAtMs: Long
+)
